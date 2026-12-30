@@ -7,77 +7,62 @@ INTEXseas Extreme Seasons Explorer
 * Free software: MIT license
 
 Setup for production
----------------------
+--------------------
 
-1. Clone Repository directly to `/var/www/` or any directory that the web server has access to
+The production service runs the Dash application with Gunicorn on
+``127.0.0.1:8002``. Apache proxies requests to it. The paths below match
+``deploy.sh`` and the files under ``service/``.
 
-   .. code-block:: console
+1. Install Git, Python 3.12 and Poetry on the host. Create the service
+   account once, then clone into a dedicated deployment checkout::
 
-       $ cd /var/www/
-       $ git clone https://github.com/romatt/exseas_explorer.git
+       useradd --system --no-create-home --shell /sbin/nologin exseas_explorer
+       mkdir -p /opt/exseas_explorer
+       cd /opt/exseas_explorer
+       git clone https://github.com/romatt/exseas_explorer.git
+       cd exseas_explorer
 
-2. Set up permissions
+2. Place the raw data in ``exseas_explorer/data/`` inside the checkout.
+   The service account needs read access to the application, virtual
+   environment and data. Do not create a project-local ``.venv``. The
+   launcher expects the virtual environment at ``/opt/exseas_explorer/venv``.
 
-   .. code-block:: console
+3. Register the supplied systemd unit before the first deployment::
 
-       $ cd /var/www/
-       $ sudo chown -R www-data:www-data exseas_explorer
-       $ cd exseas_explorer
+       ln -s /opt/exseas_explorer/exseas_explorer/service/exseas_explorer.service /etc/systemd/system/
+       systemctl daemon-reload
+       systemctl enable exseas_explorer.service
 
-3. Manually copy the raw data into the /data sub-directory of the library
+4. Run ``bash deploy.sh`` from the checkout with the privileges needed to
+   relabel the files and restart the service. The script creates the
+   virtual environment on first use, resets the checkout to
+   ``origin/main``, synchronises production dependencies and restarts
+   Gunicorn. Keep local changes out of this checkout as the reset
+   discards changes to tracked files.
 
-4. Ensure _poetry_ is installed.
+5. On the production SELinux host, if port 8002 is not already labelled
+   for HTTP, the port mapping is::
 
-5. Set up a new Python virtual environment where all required libraries are installed.
+       semanage port -a -t http_port_t -p tcp 8002
 
-   NOTE: when using apache's _mod_wsgi_ the system python installation _must_ be used (however, a virtual environment is fine)
+6. Configure the Apache virtual host. The HTTP configuration before
+   certificate setup uses these directives::
 
-   .. code-block:: console
-
-       $ python3.12 -m venv /opt/venv/intexseas_py312
-       $ source /opt/venv/intexseas_py312/bin/activate
-       $ poetry sync --without=dev
-
-5. Install the mod_wsgi Apache module for Python 3
-
-   .. code-block:: console
-
-       $ sudo apt install libapache2-mod-wsgi-py3
-
-6. The apache configuration needs to contain the virtual environment directory
-
-   .. code-block:: ApacheConf
-
-       VirtualHost *:80>
-               ServerName intexseas-explorer.ethz.ch
-
-               # commented because of LetsEncrypt bug uncomment in vhost.intexseas-explorer_ethz_ch-le-ssl.conf
-               #WSGIDaemonProcess intexseas processes=4 locale=en_US.UTF-8 python-home=/opt/venv/intexseas
-               #WSGIProcessGroup intexseas
-               #WSGIApplicationGroup %{GLOBAL}
-
-               #WSGIScriptAlias / /var/www/exseas_explorer/exseas_explorer/FlaskApp.wsgi
-
-               ErrorLog "logs/intexseas-explorer.ethz.ch-error_log"
-               LogLevel warn
-               CustomLog "logs/intexseas-explorer.ethz.ch-access.log" combined
-
-               #<Directory "/var/www/exseas_explorer/exseas_explorer">
-               #       Order allow,deny
-               #       Allow from all
-               #</Directory>
-
-               RewriteEngine on
-               RewriteCond %{SERVER_NAME} =intexseas-explorer.ethz.ch
-               RewriteRule ^ https://%{SERVER_NAME}%{REQUEST_URI} [END,NE,R=permanent]
-
+       <VirtualHost *:80>
+           ServerName intexseas-explorer.ethz.ch
+           ProxyPreserveHost On
+           ProxyPass / http://127.0.0.1:8002/
+           ProxyPassReverse / http://127.0.0.1:8002/
+           RequestHeader set "X-Forwarded-Proto" expr=%{REQUEST_SCHEME}
+           UseCanonicalName On
        </VirtualHost>
 
-7. Reload Apache
+   Check the virtual host with ``apachectl configtest`` before reloading
+   Apache. Check the application separately with
+   ``systemctl status exseas_explorer.service`` and
+   ``curl -I http://127.0.0.1:8002/``. For startup failures, inspect
+   ``journalctl -u exseas_explorer -n 30 --no-pager``.
 
-   .. code-block:: console
-
-       $ sudo service apache2 restart
 
 Setup for development
 ---------------------
@@ -128,20 +113,16 @@ or from poetry:
     $ poetry run python exseas_explorer/app.py
 
 
-update on iacvis
-----------------
+Updating the deployment
+-----------------------
 
-After merging the dep updates on https://github.com/romatt/exseas_explorer
+After merging changes, run the same deployment script from the dedicated
+checkout. It checks the service status and prints the most recent log
+entries if startup fails::
 
-.. code-block:: console
+    cd /opt/exseas_explorer/exseas_explorer
+    bash deploy.sh
 
-   cd /var/www/exseas_explorer/
-   git pull origin main
-   source /opt/venv/intexseas_py312/bin/activate
-   poetry sync --without=dev
-   systemctl restart httpd.service
-
-See also https://wiki.iac.ethz.ch/IT/ServerIacvis#exseas_explorer
 
 Credits
 -------
